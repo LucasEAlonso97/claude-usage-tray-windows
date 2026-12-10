@@ -1,0 +1,2 @@
+# Mantener el script tal cual (UTF-8 con BOM y CRLF), que es lo que necesita Windows PowerShell 5.1
+*.ps1 -text
