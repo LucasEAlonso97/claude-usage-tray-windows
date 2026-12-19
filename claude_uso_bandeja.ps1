@@ -141,7 +141,9 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     Log "Error inesperado (sigue andando): $($e.Exception.Message)"
 })
 Add-Type -Namespace ClaudeUso -Name Nativo -MemberDefinition `
-    '[DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr h);'
+    ('[DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr h);' +
+     '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();')
+[void][ClaudeUso.Nativo]::SetProcessDPIAware()
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Terracota = [Drawing.Color]::FromArgb(217, 119, 87)
@@ -235,35 +237,54 @@ function Rect-Redondeado($x, $y, $w, $h, $r) {
 }
 
 function Dibujar([double]$p5, [double]$pw, [bool]$conError) {
-    $S = 32
+    # Se dibuja al tamaño real de los íconos de la bandeja (16 px al 100% de escala,
+    # 20 al 125%, 24 al 150%...), así Windows no lo achica y sale nítido.
+    $S = [Math]::Max([Windows.Forms.SystemInformation]::SmallIconSize.Width, 16)
     $bmp = [Drawing.Bitmap]::new($S, $S)
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
 
     $color = if ($conError) { $Gris } elseif ($p5 -ge 0.9) { $Rojo } else { $Terracota }
     $fondo = [Drawing.SolidBrush]::new($color)
-    $g.FillPath($fondo, (Rect-Redondeado 0 0 ($S - 1) ($S - 1) 6))
+    $g.FillPath($fondo, (Rect-Redondeado 0 0 $S $S ([Math]::Max([int]($S / 5), 2))))
 
+    # Zona del número: todo el ícono menos un margen mínimo y la barrita semanal
+    $margen = if ($S -ge 20) { 2 } else { 1 }
+    $barra  = if ($conError) { 0 } else { [Math]::Max([int][Math]::Round($S / 8), 2) }
+    $areaW  = $S - 2 * $margen
+    $areaH  = $S - 2 * $margen - $(if ($barra) { $barra + 1 } else { 0 })
+
+    # El número se agranda hasta llenar el alto disponible; si es ancho (ej. "100")
+    # se angosta un poco en vez de achicarse, hasta un límite.
     $texto = if ($conError) { '?' } else { [string][Math]::Min([Math]::Round($p5 * 100), 999) }
-    $tam = if ($texto.Length -le 2) { 18 } else { 13 }
-    $fuente = [Drawing.Font]::new('Segoe UI', [single]$tam, [Drawing.FontStyle]::Bold, [Drawing.GraphicsUnit]::Pixel)
-    $fmt = [Drawing.StringFormat]::new()
-    $fmt.Alignment = [Drawing.StringAlignment]::Center
-    $fmt.LineAlignment = [Drawing.StringAlignment]::Center
-    $alto = if ($conError) { $S } else { $S - 6 }
-    $g.DrawString($texto, $fuente, [Drawing.Brushes]::White, [Drawing.RectangleF]::new(0, 0, $S, $alto), $fmt)
+    $trazo = [Drawing.Drawing2D.GraphicsPath]::new()
+    $trazo.AddString($texto, [Drawing.FontFamily]::new('Segoe UI'), [int][Drawing.FontStyle]::Bold,
+        [single]100, [Drawing.PointF]::new(0, 0), [Drawing.StringFormat]::GenericTypographic)
+    $b = $trazo.GetBounds()
+    $escY = $areaH / $b.Height
+    $escX = [Math]::Min($escY, $areaW / $b.Width)
+    if ($escX -lt $escY * 0.6) { $escY = $escX / 0.6 }      # no angostar más del 60%
+    $altoFinal = $b.Height * $escY
+    $m = [Drawing.Drawing2D.Matrix]::new()
+    $m.Translate($margen + ($areaW - $b.Width * $escX) / 2, $margen + ($areaH - $altoFinal) / 2)
+    $m.Scale($escX, $escY)
+    $m.Translate(-$b.X, -$b.Y)
+    $trazo.Transform($m)
+    $g.FillPath([Drawing.Brushes]::White, $trazo)
+    $trazo.Dispose(); $m.Dispose()
 
-    if (-not $conError) {
+    if ($barra) {
+        $y = $S - $margen - $barra
         $pista = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(110, 255, 255, 255))
-        $g.FillRectangle($pista, 4, $S - 7, $S - 8, 3)
+        $g.FillRectangle($pista, [single]$margen, [single]$y, [single]$areaW, [single]$barra)
         if ($pw -gt 0) {
-            $ancho = [Math]::Max([Math]::Min($pw, 1) * ($S - 8), 2)
-            $g.FillRectangle([Drawing.Brushes]::White, [single]4, [single]($S - 7), [single]$ancho, [single]3)
+            $ancho = [Math]::Max([Math]::Min($pw, 1) * $areaW, 1)
+            $g.FillRectangle([Drawing.Brushes]::White, [single]$margen, [single]$y, [single]$ancho, [single]$barra)
         }
         $pista.Dispose()
     }
-    $g.Dispose(); $fondo.Dispose(); $fuente.Dispose()
+    $g.Dispose(); $fondo.Dispose()
 
     $hIcon = $bmp.GetHicon()
     $ico = [Drawing.Icon]::FromHandle($hIcon).Clone()
