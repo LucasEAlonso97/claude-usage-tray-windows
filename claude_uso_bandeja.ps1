@@ -141,9 +141,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     Log "Error inesperado (sigue andando): $($e.Exception.Message)"
 })
 Add-Type -Namespace ClaudeUso -Name Nativo -MemberDefinition `
-    ('[DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr h);' +
-     '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();')
-[void][ClaudeUso.Nativo]::SetProcessDPIAware()
+    '[DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr h);'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Terracota = [Drawing.Color]::FromArgb(217, 119, 87)
@@ -237,54 +235,35 @@ function Rect-Redondeado($x, $y, $w, $h, $r) {
 }
 
 function Dibujar([double]$p5, [double]$pw, [bool]$conError) {
-    # Se dibuja al tamaño real de los íconos de la bandeja (16 px al 100% de escala,
-    # 20 al 125%, 24 al 150%...), así Windows no lo achica y sale nítido.
-    $S = [Math]::Max([Windows.Forms.SystemInformation]::SmallIconSize.Width, 16)
+    $S = 32
     $bmp = [Drawing.Bitmap]::new($S, $S)
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.TextRenderingHint = [Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
     $color = if ($conError) { $Gris } elseif ($p5 -ge 0.9) { $Rojo } else { $Terracota }
     $fondo = [Drawing.SolidBrush]::new($color)
-    $g.FillPath($fondo, (Rect-Redondeado 0 0 $S $S ([Math]::Max([int]($S / 5), 2))))
+    $g.FillPath($fondo, (Rect-Redondeado 0 0 ($S - 1) ($S - 1) 6))
 
-    # Zona del número: todo el ícono menos un margen mínimo y la barrita semanal
-    $margen = if ($S -ge 20) { 2 } else { 1 }
-    $barra  = if ($conError) { 0 } else { [Math]::Max([int][Math]::Round($S / 8), 2) }
-    $areaW  = $S - 2 * $margen
-    $areaH  = $S - 2 * $margen - $(if ($barra) { $barra + 1 } else { 0 })
-
-    # El número se agranda hasta llenar el alto disponible; si es ancho (ej. "100")
-    # se angosta un poco en vez de achicarse, hasta un límite.
     $texto = if ($conError) { '?' } else { [string][Math]::Min([Math]::Round($p5 * 100), 999) }
-    $trazo = [Drawing.Drawing2D.GraphicsPath]::new()
-    $trazo.AddString($texto, [Drawing.FontFamily]::new('Segoe UI'), [int][Drawing.FontStyle]::Bold,
-        [single]100, [Drawing.PointF]::new(0, 0), [Drawing.StringFormat]::GenericTypographic)
-    $b = $trazo.GetBounds()
-    $escY = $areaH / $b.Height
-    $escX = [Math]::Min($escY, $areaW / $b.Width)
-    if ($escX -lt $escY * 0.6) { $escY = $escX / 0.6 }      # no angostar más del 60%
-    $altoFinal = $b.Height * $escY
-    $m = [Drawing.Drawing2D.Matrix]::new()
-    $m.Translate($margen + ($areaW - $b.Width * $escX) / 2, $margen + ($areaH - $altoFinal) / 2)
-    $m.Scale($escX, $escY)
-    $m.Translate(-$b.X, -$b.Y)
-    $trazo.Transform($m)
-    $g.FillPath([Drawing.Brushes]::White, $trazo)
-    $trazo.Dispose(); $m.Dispose()
+    $tam = if ($texto.Length -le 2) { 18 } else { 13 }
+    $fuente = [Drawing.Font]::new('Segoe UI', [single]$tam, [Drawing.FontStyle]::Bold, [Drawing.GraphicsUnit]::Pixel)
+    $fmt = [Drawing.StringFormat]::new()
+    $fmt.Alignment = [Drawing.StringAlignment]::Center
+    $fmt.LineAlignment = [Drawing.StringAlignment]::Center
+    $alto = if ($conError) { $S } else { $S - 6 }
+    $g.DrawString($texto, $fuente, [Drawing.Brushes]::White, [Drawing.RectangleF]::new(0, 0, $S, $alto), $fmt)
 
-    if ($barra) {
-        $y = $S - $margen - $barra
+    if (-not $conError) {
         $pista = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(110, 255, 255, 255))
-        $g.FillRectangle($pista, [single]$margen, [single]$y, [single]$areaW, [single]$barra)
+        $g.FillRectangle($pista, 4, $S - 7, $S - 8, 3)
         if ($pw -gt 0) {
-            $ancho = [Math]::Max([Math]::Min($pw, 1) * $areaW, 1)
-            $g.FillRectangle([Drawing.Brushes]::White, [single]$margen, [single]$y, [single]$ancho, [single]$barra)
+            $ancho = [Math]::Max([Math]::Min($pw, 1) * ($S - 8), 2)
+            $g.FillRectangle([Drawing.Brushes]::White, [single]4, [single]($S - 7), [single]$ancho, [single]3)
         }
         $pista.Dispose()
     }
-    $g.Dispose(); $fondo.Dispose()
+    $g.Dispose(); $fondo.Dispose(); $fuente.Dispose()
 
     $hIcon = $bmp.GetHicon()
     $ico = [Drawing.Icon]::FromHandle($hIcon).Clone()
@@ -332,16 +311,25 @@ $mInicio.add_Click({
 })
 [void]$menu.Items.Add($mInicio)
 
-$mAvisos = [Windows.Forms.ToolStripMenuItem]::new('Avisos (80% y 95%)')
+$mAvisos = [Windows.Forms.ToolStripMenuItem]::new('Avisos activados')
 $mAvisos.add_Click({
     $script:estado.activos = -not $script:estado.activos
     Guardar-Estado
 })
 [void]$menu.Items.Add($mAvisos)
 
+$mConfig = [Windows.Forms.ToolStripMenuItem]::new('Cambiar porcentajes de avisos...')
+$mConfig.add_Click({
+    [void](Leer-Config)      # crea el archivo si no existe
+    Start-Process notepad.exe -ArgumentList "`"$ArchivoConfig`""
+})
+[void]$menu.Items.Add($mConfig)
+
 $menu.add_Opening({
     $mInicio.Checked = Inicio-Activado
     $mAvisos.Checked = [bool]$script:estado.activos
+    $cfg = Leer-Config
+    $mConfig.Text = "Cambiar porcentajes de avisos (sesión $(Texto-Umbrales $cfg.Sesion), semana $(Texto-Umbrales $cfg.Semana))..."
 })
 
 $mSalir = [Windows.Forms.ToolStripMenuItem]::new('Cerrar')
@@ -428,8 +416,41 @@ function Mostrar($v5, $vw, [string]$pie) {
 
 # ------------------------------------------------------------ avisos
 
-$Umbrales = @(95, 80)        # de mayor a menor
 $ArchivoEstado = Join-Path $Dest 'avisos.json'
+
+# Porcentajes de aviso, editables desde el menú ("Cambiar porcentajes de avisos").
+# Se releen en cada actualización, así los cambios valen sin reiniciar.
+$ArchivoConfig = Join-Path $Dest 'config.json'
+$ConfigInicial = [ordered]@{
+    avisos_sesion = @(70, 95)
+    avisos_semana = @(50, 80, 95)
+}
+
+function Limpiar-Umbrales($lista, $porDefecto) {
+    $n = @($lista | ForEach-Object { try { [int]$_ } catch { } } | Where-Object { $_ -ge 1 -and $_ -le 100 })
+    if (-not $n.Count) { $n = $porDefecto }
+    return @($n | Sort-Object -Unique -Descending)            # de mayor a menor
+}
+
+function Leer-Config {
+    if (-not (Test-Path $ArchivoConfig)) {
+        try {
+            New-Item -ItemType Directory -Force $Dest | Out-Null
+            $ConfigInicial | ConvertTo-Json | Set-Content $ArchivoConfig -Encoding UTF8
+        } catch { }
+    }
+    try { $c = Get-Content $ArchivoConfig -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $c = $null }
+    [pscustomobject]@{
+        Sesion = Limpiar-Umbrales $c.avisos_sesion $ConfigInicial.avisos_sesion
+        Semana = Limpiar-Umbrales $c.avisos_semana $ConfigInicial.avisos_semana
+    }
+}
+
+function Texto-Umbrales($lista) {
+    $l = @($lista | Sort-Object | ForEach-Object { "$_%" })
+    if ($l.Count -le 1) { return ($l -join '') }
+    return (($l[0..($l.Count - 2)] -join ', ') + ' y ' + $l[-1])
+}
 
 function Guardar-Estado {
     try {
@@ -464,8 +485,10 @@ function Clave-Ventana($r) {
 
 function Revisar-Umbrales($v5, $vw) {
     $cambio = $false
-    foreach ($par in @(@('5', $v5, 'Sesión de 5 horas'), @('Sem', $vw, 'Límite semanal'))) {
-        $sufijo = $par[0]; $v = $par[1]; $nombre = $par[2]
+    $cfg = Leer-Config
+    foreach ($par in @(@('5', $v5, 'Sesión de 5 horas', $cfg.Sesion), @('Sem', $vw, 'Límite semanal', $cfg.Semana))) {
+        $sufijo = $par[0]; $v = $par[1]; $nombre = $par[2]; $Umbrales = $par[3]
+        $alto = $Umbrales[0]
         $clave = Clave-Ventana $v.Reinicio
         if ($clave -ne $script:estado."clave$sufijo") {
             # ventana nueva: se vuelve a avisar desde cero
@@ -476,7 +499,7 @@ function Revisar-Umbrales($v5, $vw) {
         $pct = [Math]::Round($v.Pct * 100)
         foreach ($u in $Umbrales) {
             if ($pct -ge $u -and $script:estado."nivel$sufijo" -lt $u) {
-                $tipo = if ($u -ge 95) { [Windows.Forms.ToolTipIcon]::Warning } else { [Windows.Forms.ToolTipIcon]::Info }
+                $tipo = if ($u -ge $alto -and $u -ge 90) { [Windows.Forms.ToolTipIcon]::Warning } else { [Windows.Forms.ToolTipIcon]::Info }
                 Avisar "Claude: $nombre al $pct%" "Se reinicia en $(Falta $v.Reinicio) ($(Hora-Local $v.Reinicio))." $tipo
                 $script:estado."nivel$sufijo" = $u
                 $cambio = $true
@@ -542,7 +565,8 @@ $icono.Visible = $true
 Actualizar
 if ($primeraVez) {
     Guardar-Estado
-    Avisar 'Claude: avisos activados' 'Te aviso al 80% y al 95% de la sesión y de la semana, y cuando se reinicie la sesión.'
+    $cfg = Leer-Config
+    Avisar 'Claude: avisos activados' "Sesión: $(Texto-Umbrales $cfg.Sesion). Semana: $(Texto-Umbrales $cfg.Semana). También cuando se reinicie la sesión."
 }
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 60000

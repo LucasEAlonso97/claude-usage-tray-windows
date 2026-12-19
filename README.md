@@ -11,7 +11,7 @@ Es un solo script de PowerShell: no hay que instalar Python ni nada más.
 - **Ícono en la bandeja**: el número es el % usado de la sesión de 5 horas y la barrita blanca de abajo es el % semanal. Se pone rojo desde el 90%.
 - **Al pasar el mouse**: muestra los dos porcentajes y cuánto falta para cada reinicio.
 - **Al hacer clic**: abre un menú con el detalle y la hora exacta de cada reinicio.
-- **Avisos de Windows** al llegar al 80% y al 95% (de la sesión y de la semana), y cuando se reinicia una sesión que venías usando.
+- **Avisos de Windows** al pasar ciertos porcentajes (por defecto: sesión al 70% y 95%; semana al 50%, 80% y 95%), y cuando se reinicia una sesión que venías usando. Los porcentajes se cambian desde el menú.
 - Se actualiza solo cada 60 segundos y arranca con Windows.
 - **Se mantiene abierto**: una tarea programada lo vuelve a abrir en menos de 10 minutos si algo lo cierra, ideal si nunca apagás la compu.
 - Si una consulta falla, sigue mostrando el último dato bueno y aclara de qué hora es.
@@ -50,8 +50,22 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeUsoBandeja\cla
 | Actualizar ahora | Consulta el uso en el momento |
 | Abrir página de uso | Abre la configuración de uso de Claude en el navegador |
 | Iniciar con Windows | Activa o desactiva el arranque automático y el vigilante |
-| Avisos (80% y 95%) | Activa o desactiva las notificaciones |
+| Avisos activados | Activa o desactiva las notificaciones |
+| Cambiar porcentajes de avisos | Abre `config.json` en el Bloc de notas para elegir en qué porcentajes avisar |
 | Cerrar | Cierra el indicador y apaga el vigilante hasta que lo vuelvas a abrir |
+
+## Cambiar los porcentajes de los avisos
+
+Desde el menú, *Cambiar porcentajes de avisos* abre un archivo así:
+
+```json
+{
+    "avisos_sesion": [70, 95],
+    "avisos_semana": [50, 80, 95]
+}
+```
+
+Poné los porcentajes que quieras (entre 1 y 100), guardá y listo: se aplica en la próxima actualización, sin reiniciar nada. Cada aviso sale una sola vez por sesión o por semana.
 
 ## Problemas frecuentes
 
