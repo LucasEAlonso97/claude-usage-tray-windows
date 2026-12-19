@@ -371,6 +371,7 @@ function Guardar-Ultimo($v5, $vw) {
             p5 = $v5.Pct; r5 = if ($v5.Reinicio) { $v5.Reinicio.ToString('o') } else { $null }
             pw = $vw.Pct; rw = if ($vw.Reinicio) { $vw.Reinicio.ToString('o') } else { $null }
             hora = (Get-Date).ToString('HH:mm')
+            cuando = (Get-Date).ToString('o')
         } | ConvertTo-Json | Set-Content $Ultimo -Encoding UTF8
     } catch { }
 }
@@ -378,6 +379,12 @@ function Guardar-Ultimo($v5, $vw) {
 function Leer-Ultimo {
     try {
         $j = Get-Content $Ultimo -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+        # solo sirve si es reciente (menos de 30 min); si no, mejor mostrar el error
+        if (-not $j.cuando) { return $null }
+        $cuando = if ($j.cuando -is [DateTime]) { $j.cuando } else {
+            [DateTime]::Parse([string]$j.cuando, [Globalization.CultureInfo]::InvariantCulture) }
+        $edad = (Get-Date) - $cuando
+        if ($edad.TotalMinutes -gt 30) { return $null }
         $a = Ventana ([pscustomobject]@{ utilization = $j.p5 * 100; resets_at = $j.r5 })
         $b = Ventana ([pscustomobject]@{ utilization = $j.pw * 100; resets_at = $j.rw })
         # si la ventana de 5 h ya se reinició, el dato viejo no sirve
