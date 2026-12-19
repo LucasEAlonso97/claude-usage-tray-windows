@@ -13,6 +13,7 @@ Es un solo script de PowerShell: no hay que instalar Python ni nada más.
 - **Al hacer clic**: abre un menú con el detalle y la hora exacta de cada reinicio.
 - **Avisos de Windows** al llegar al 80% y al 95% (de la sesión y de la semana), y cuando se reinicia una sesión que venías usando.
 - Se actualiza solo cada 60 segundos y arranca con Windows.
+- **Se mantiene abierto**: una tarea programada lo vuelve a abrir en menos de 10 minutos si algo lo cierra, ideal si nunca apagás la compu.
 - Si una consulta falla, sigue mostrando el último dato bueno y aclara de qué hora es.
 
 ## Requisitos
@@ -30,7 +31,7 @@ Invoke-WebRequest https://raw.githubusercontent.com/LucasEAlonso97/claude-usage-
 powershell -ExecutionPolicy Bypass -File $f -Instalar
 ```
 
-El instalador copia el script a `%LOCALAPPDATA%\ClaudeUsoBandeja`, lo configura para que arranque con Windows y lo abre. `-ExecutionPolicy Bypass` solo afecta a ese comando, no cambia la configuración de tu sistema.
+El instalador copia el script a `%LOCALAPPDATA%\ClaudeUsoBandeja`, crea una tarea programada de tu usuario llamada `ClaudeUsoBandeja` (que lo abre al iniciar sesión y lo vuelve a abrir si se cierra) y lo arranca. `-ExecutionPolicy Bypass` solo afecta a ese comando, no cambia la configuración de tu sistema.
 
 Si el ícono queda escondido detrás de la flechita `^` de la bandeja, arrastralo a la barra para tenerlo siempre a la vista.
 
@@ -48,11 +49,23 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeUsoBandeja\cla
 |---|---|
 | Actualizar ahora | Consulta el uso en el momento |
 | Abrir página de uso | Abre la configuración de uso de Claude en el navegador |
-| Iniciar con Windows | Activa o desactiva el arranque automático |
+| Iniciar con Windows | Activa o desactiva el arranque automático y el vigilante |
 | Avisos (80% y 95%) | Activa o desactiva las notificaciones |
-| Salir | Cierra el indicador hasta el próximo inicio de Windows |
+| Cerrar | Cierra el indicador y apaga el vigilante hasta que lo vuelvas a abrir |
 
 ## Problemas frecuentes
+
+**El ícono no aparece.** Fijate primero en la flechita `^` de la bandeja. Si no está, abrilo con:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeUsoBandeja\claude_uso_bandeja.ps1"
+```
+
+Para saber por qué se cerró, mirá el registro, que anota arranques, cierres y errores:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\ClaudeUsoBandeja\registro.log" -Tail 30
+```
 
 **Ícono gris con "?" y "El token de Claude Code venció".** El token que guarda Claude Code dura unas horas y se renueva cuando lo usás. Abrí `claude` en una terminal, mandale cualquier mensaje y salí con `/exit`. Si te pide iniciar sesión, elegí la opción *Claude account with subscription*.
 
@@ -66,8 +79,8 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeUsoBandeja\cla
 
 - Lee el token de `%USERPROFILE%\.claude\.credentials.json` (o de `%CLAUDE_CONFIG_DIR%` si está definida). Nunca lo muestra, lo copia ni lo modifica.
 - Solo se conecta a `api.anthropic.com`.
-- Guarda el último dato de uso y el estado de los avisos en `%LOCALAPPDATA%\ClaudeUsoBandeja`. No guarda el token.
-- No pide permisos de administrador: el arranque automático usa la clave `HKCU\...\Run` de tu usuario.
+- Guarda el último dato de uso, el estado de los avisos y un registro de eventos en `%LOCALAPPDATA%\ClaudeUsoBandeja`. No guarda el token.
+- No pide permisos de administrador: la tarea programada es de tu usuario y corre sin privilegios elevados. Si no se puede crear, usa la clave `HKCU\...\Run` como antes.
 
 ## Aviso
 

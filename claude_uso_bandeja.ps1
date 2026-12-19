@@ -11,7 +11,7 @@ conecta a api.anthropic.com. Basado en github.com/viindeel/claude-usage-tray-gno
 Instalar:     powershell -ExecutionPolicy Bypass -File .\claude_uso_bandeja.ps1 -Instalar
 Desinstalar:  powershell -ExecutionPolicy Bypass -File .\claude_uso_bandeja.ps1 -Desinstalar
 #>
-param([switch]$Instalar, [switch]$Desinstalar)
+param([switch]$Instalar, [switch]$Desinstalar, [switch]$Inicio)
 
 $Nombre     = 'ClaudeUsoBandeja'
 $Dest       = Join-Path $env:LOCALAPPDATA $Nombre
@@ -19,19 +19,56 @@ $DestScript = Join-Path $Dest 'claude_uso_bandeja.ps1'
 $RunKey     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
 function Comando-Lanzar([string]$ruta) {
-    "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ruta`""
+    "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$ruta`" -Inicio"
 }
 
+# Marca de "lo cerré desde el menú": el vigilante queda apagado hasta que lo abras a mano
+$Pausa = Join-Path $Dest 'cerrado.txt'
+
+# Tarea programada: abre el indicador al iniciar sesión y, cada 10 minutos, lo vuelve
+# a abrir si se cerró. Mientras está abierto, Windows no lanza otra copia (IgnoreNew).
+function Registrar-Tarea {
+    $ErrorActionPreference = 'Stop'
+    $accion = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$DestScript`" -Inicio"
+    $usuario = "$env:USERDOMAIN\$env:USERNAME"
+    $alIniciar = New-ScheduledTaskTrigger -AtLogOn -User $usuario
+    $cada10 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 10)
+    $ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable `
+        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    $quien = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $Nombre -Action $accion -Trigger $alIniciar, $cada10 `
+        -Settings $ajustes -Principal $quien -Force -ErrorAction Stop | Out-Null
+}
+
+function Tarea-Existe { $null -ne (Get-ScheduledTask -TaskName $Nombre -ErrorAction SilentlyContinue) }
+
 function Detener-Otros {
+    Stop-ScheduledTask -TaskName $Nombre -ErrorAction SilentlyContinue
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
         Where-Object { $_.CommandLine -like '*claude_uso_bandeja.ps1*' -and $_.ProcessId -ne $PID } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# Registro en %LOCALAPPDATA%\ClaudeUsoBandeja\registro.log (arranques, cierres y errores)
+$Registro = Join-Path $Dest 'registro.log'
+function Log([string]$m) {
+    try {
+        New-Item -ItemType Directory -Force $Dest | Out-Null
+        if ((Test-Path $Registro) -and (Get-Item $Registro).Length -gt 200KB) {
+            Move-Item $Registro "$Registro.old" -Force
+        }
+        Add-Content $Registro ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) -Encoding UTF8
+    } catch { }
 }
 
 # ------------------------------------------------------------ instalar / desinstalar
 
 if ($Desinstalar) {
     Detener-Otros
+    Unregister-ScheduledTask -TaskName $Nombre -Confirm:$false -ErrorAction SilentlyContinue
     Remove-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue
     Remove-Item $Dest -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host 'Desinstalado.'
@@ -45,9 +82,20 @@ if ($Instalar) {
         Copy-Item $PSCommandPath $DestScript -Force
     }
     Unblock-File $DestScript -ErrorAction SilentlyContinue
-    Set-ItemProperty $RunKey -Name $Nombre -Value (Comando-Lanzar $DestScript)
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList `
-        "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$DestScript`""
+    Remove-Item $Pausa -ErrorAction SilentlyContinue
+    try {
+        Registrar-Tarea
+        Remove-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue   # versión vieja
+        Start-ScheduledTask -TaskName $Nombre
+        Log 'Instalado con tarea programada (vigilante cada 10 min)'
+    } catch {
+        # sin tarea programada: arranque clásico al iniciar sesión
+        Log "No se pudo crear la tarea programada: $($_.Exception.Message)"
+        Set-ItemProperty $RunKey -Name $Nombre -Value (Comando-Lanzar $DestScript)
+        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList `
+            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$DestScript`""
+        Write-Host 'Aviso: no se pudo crear el vigilante; queda solo el arranque al iniciar Windows.'
+    }
     Write-Host ''
     Write-Host 'Listo. Busca el icono naranja al lado del reloj.'
     Write-Host 'Si no lo ves, toca la flechita ^ de la bandeja y arrastralo a la barra.'
@@ -56,11 +104,42 @@ if ($Instalar) {
 
 # ------------------------------------------------------------ una sola instancia
 
+if ($Inicio) {
+    # Lanzado por la tarea programada. Si Windows recién arrancó, esperamos un poco
+    # a que estén la barra de tareas y la red.
+    try {
+        $encendida = (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+        if ($encendida.TotalMinutes -lt 5) { Start-Sleep -Seconds 20 }
+    } catch { }
+} elseif (Tarea-Existe) {
+    # Abierto a mano: si lo habías cerrado desde el menú, se vuelve a prender el vigilante,
+    # y lo abrimos a través de la tarea para que el vigilante lo reconozca como propio.
+    if (Test-Path $Pausa) {
+        Remove-Item $Pausa -ErrorAction SilentlyContinue
+        Enable-ScheduledTask -TaskName $Nombre -ErrorAction SilentlyContinue | Out-Null
+    }
+    if ((Get-ScheduledTask -TaskName $Nombre).State -ne 'Disabled') {
+        Start-ScheduledTask -TaskName $Nombre
+        Write-Host 'Indicador abierto.'
+        return
+    }
+}
+
 $creado = $false
 $mutex = New-Object System.Threading.Mutex($true, "Local\$Nombre", [ref]$creado)
-if (-not $creado) { return }
+if (-not $creado) {
+    if (-not $Inicio) { Log "Ya había otro indicador abierto, este se cierra (PID $PID)" }
+    return
+}
+Log "Arranque (PID $PID$(if ($Inicio) { ', al iniciar Windows' } else { '' }))"
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+# Un error inesperado en un evento queda registrado en vez de cerrar el programa
+[Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::CatchException)
+[Windows.Forms.Application]::add_ThreadException({
+    param($s, $e)
+    Log "Error inesperado (sigue andando): $($e.Exception.Message)"
+})
 Add-Type -Namespace ClaudeUso -Name Nativo -MemberDefinition `
     '[DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr h);'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -215,8 +294,16 @@ $mPagina.add_Click({ Start-Process 'https://claude.ai/settings/usage' })
 [void]$menu.Items.Add($mPagina)
 
 $mInicio = [Windows.Forms.ToolStripMenuItem]::new('Iniciar con Windows')
+function Inicio-Activado {
+    $tarea = Get-ScheduledTask -TaskName $Nombre -ErrorAction SilentlyContinue
+    if ($tarea) { return $tarea.State -ne 'Disabled' }
+    return $null -ne (Get-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue)
+}
 $mInicio.add_Click({
-    if ($null -ne (Get-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue)) {
+    if (Tarea-Existe) {
+        if (Inicio-Activado) { Disable-ScheduledTask -TaskName $Nombre | Out-Null }
+        else { Enable-ScheduledTask -TaskName $Nombre | Out-Null }
+    } elseif ($null -ne (Get-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue)) {
         Remove-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue
     } else {
         Set-ItemProperty $RunKey -Name $Nombre -Value (Comando-Lanzar $PSCommandPath)
@@ -232,12 +319,21 @@ $mAvisos.add_Click({
 [void]$menu.Items.Add($mAvisos)
 
 $menu.add_Opening({
-    $mInicio.Checked = $null -ne (Get-ItemProperty $RunKey -Name $Nombre -ErrorAction SilentlyContinue)
+    $mInicio.Checked = Inicio-Activado
     $mAvisos.Checked = [bool]$script:estado.activos
 })
 
-$mSalir = [Windows.Forms.ToolStripMenuItem]::new('Salir')
+$mSalir = [Windows.Forms.ToolStripMenuItem]::new('Cerrar')
 $mSalir.add_Click({
+    Log 'Cerrado desde el menú'
+    if (Tarea-Existe) {
+        # apagamos el vigilante para que no lo vuelva a abrir; se prende al abrirlo a mano
+        try {
+            Set-Content $Pausa 'cerrado desde el menú' -Encoding UTF8
+            Disable-ScheduledTask -TaskName $Nombre | Out-Null
+        } catch { }
+    }
+    $script:saliendo = $true
     $icono.Visible = $false
     $icono.Dispose()
     [Windows.Forms.Application]::Exit()
@@ -376,15 +472,19 @@ function Revisar-Reinicio {
     }
 }
 
+$script:ultimoError = ''
 function Actualizar {
+  try {
     Revisar-Reinicio
     try {
         $u = Consultar
+        if ($script:ultimoError) { Log 'Consulta OK de nuevo'; $script:ultimoError = '' }
         Revisar-Umbrales $u[0] $u[1]
         Guardar-Ultimo $u[0] $u[1]
         Mostrar $u[0] $u[1] "Actualizado $(Get-Date -Format HH:mm)"
     } catch {
         $msg = $_.Exception.Message
+        if ($msg -ne $script:ultimoError) { Log "Consulta fallida: $msg"; $script:ultimoError = $msg }
         switch ($msg) {
             'SIN_CREDENCIALES' { $t = 'No encuentro la sesión de Claude Code'; $d = 'Instalá Claude Code e iniciá sesión' }
             'TOKEN_VENCIDO'    { $t = 'El token de Claude Code venció'; $d = 'Abrí Claude Code un momento para renovarlo' }
@@ -403,6 +503,9 @@ function Actualizar {
             Poner-Icono (Dibujar 0 0 $true) ("Claude: $t`n$d")
         }
     }
+  } catch {
+    Log "Error al actualizar (sigue andando): $($_.Exception.Message)"
+  }
 }
 
 # El ícono tiene que existir antes de cualquier aviso, si no Windows los descarta
@@ -415,7 +518,26 @@ if ($primeraVez) {
 }
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 60000
-$timer.add_Tick({ Actualizar })
+$script:ultimoTick = Get-Date
+$timer.add_Tick({
+    $ahora = Get-Date
+    $minutos = ($ahora - $script:ultimoTick).TotalMinutes
+    if ($minutos -gt 3) { Log ('Volvió después de {0:N0} min sin actividad (suspensión o hibernación)' -f $minutos) }
+    $script:ultimoTick = $ahora
+    Actualizar
+})
 $timer.Start()
-[Windows.Forms.Application]::Run()
+
+$script:saliendo = $false
+while (-not $script:saliendo) {
+    try {
+        [Windows.Forms.Application]::Run()
+        $script:saliendo = $true
+    } catch {
+        Log "Error grave, reinicio el indicador: $($_.Exception.Message)"
+        Start-Sleep -Seconds 5
+        $icono.Visible = $true
+    }
+}
+Log 'Salida'
 $mutex.ReleaseMutex()
