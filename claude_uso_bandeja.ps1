@@ -169,24 +169,100 @@ function Ventana($w) {
     [pscustomobject]@{ Pct = $p; Reinicio = $r }
 }
 
-function Consultar {
-    if ([DateTime]::Now -lt $script:esperaHasta) { throw 'Esperando por limite de consultas (HTTP 429)' }
-    $token = $null
-    try {
-        $token = (Get-Content (Ruta-Credenciales) -Raw -Encoding UTF8 -ErrorAction Stop |
-                  ConvertFrom-Json).claudeAiOauth.accessToken
-    } catch { }
-    if (-not $token) { throw 'SIN_CREDENCIALES' }
+# ------------------------------------------------------------ renovación del token
+# Igual que Claude Code: cuando el token vence, se pide uno nuevo con el token de
+# renovación y se guardan los dos en el archivo de credenciales.
 
+$UrlsToken = @('https://platform.claude.com/v1/oauth/token', 'https://console.anthropic.com/v1/oauth/token')
+$ClientIdClaudeCode = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
+$script:renovacionRechazada = ''              # token de renovación que Anthropic ya rechazó
+$script:proximaRenovacion = [DateTime]::MinValue
+
+function Leer-Credenciales {
+    try { return Get-Content (Ruta-Credenciales) -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
+}
+
+function Claude-Code-Abierto {
+    try {
+        $p = Get-CimInstance Win32_Process -Filter "Name='claude.exe' OR Name='node.exe'" -ErrorAction Stop |
+             Where-Object { $_.Name -eq 'claude.exe' -or $_.CommandLine -like '*claude-code*' }
+        return [bool]$p
+    } catch { return $false }
+}
+
+function Fijar($obj, [string]$nombre, $valor) {
+    $obj | Add-Member -NotePropertyName $nombre -NotePropertyValue $valor -Force
+}
+
+# Devuelve el token nuevo, o $null si esta vez no corresponde o no se pudo.
+function Renovar-Token {
+    if (-not (Leer-Config).Renovar) { return $null }
+    $c = Leer-Credenciales
+    $o = if ($c) { $c.claudeAiOauth } else { $null }
+    if (-not $o -or -not $o.refreshToken) { return $null }
+    if ($o.refreshToken -eq $script:renovacionRechazada) { throw 'LOGIN_NECESARIO' }
+    if ([DateTime]::Now -lt $script:proximaRenovacion) { return $null }
+    if (Claude-Code-Abierto) { return $null }   # que lo renueve Claude Code, así no se pisan
+
+    $cuerpo = @{ grant_type = 'refresh_token'; refresh_token = [string]$o.refreshToken; client_id = $ClientIdClaudeCode } | ConvertTo-Json
+    $r = $null; $rechazado = $false
+    foreach ($url in $UrlsToken) {
+        try {
+            $r = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json' -Body $cuerpo `
+                 -UserAgent 'claude-code/2.1.0' -TimeoutSec 15 -ErrorAction Stop
+            if ($r.access_token) { break }
+        } catch {
+            $codigo = 0
+            if ($_.Exception.Response) { $codigo = [int]$_.Exception.Response.StatusCode }
+            Log "Renovación del token falló en $url (HTTP $codigo)"
+            if ($codigo -eq 400 -or $codigo -eq 401) { $rechazado = $true }
+            $r = $null
+        }
+    }
+    if (-not $r -or -not $r.access_token) {
+        if ($rechazado) {
+            $script:renovacionRechazada = [string]$o.refreshToken
+            throw 'LOGIN_NECESARIO'
+        }
+        $script:proximaRenovacion = [DateTime]::Now.AddMinutes(10)   # sin conexión: reintento luego
+        return $null
+    }
+
+    # Releer justo antes de guardar: si Claude Code lo cambió mientras tanto, no lo pisamos
+    $c2 = Leer-Credenciales
+    if (-not $c2 -or -not $c2.claudeAiOauth) { return $r.access_token }
+    if ([string]$c2.claudeAiOauth.refreshToken -ne [string]$o.refreshToken) { return [string]$c2.claudeAiOauth.accessToken }
+
+    Fijar $c2.claudeAiOauth 'accessToken' ([string]$r.access_token)
+    if ($r.refresh_token) { Fijar $c2.claudeAiOauth 'refreshToken' ([string]$r.refresh_token) }
+    if ($r.expires_in) {
+        Fijar $c2.claudeAiOauth 'expiresAt' ([long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + [double]$r.expires_in * 1000))
+    }
+    try {
+        $ruta = Ruta-Credenciales
+        $temporal = "$ruta.tmp"
+        # UTF-8 sin BOM, que es lo que espera Claude Code
+        [IO.File]::WriteAllText($temporal, ($c2 | ConvertTo-Json -Depth 30 -Compress), [Text.UTF8Encoding]::new($false))
+        Move-Item $temporal $ruta -Force
+        $vence = if ($r.expires_in) { (Get-Date).AddSeconds([double]$r.expires_in).ToString('HH:mm') } else { '?' }
+        Log "Token renovado automáticamente (vence a las $vence)"
+    } catch {
+        Log "No se pudo guardar el token renovado: $($_.Exception.Message)"
+    }
+    return [string]$r.access_token
+}
+
+# ------------------------------------------------------------ consulta de uso
+
+function Pedir-Uso([string]$token) {
     $h = @{
         'Authorization'  = "Bearer $token"
         'anthropic-beta' = 'oauth-2025-04-20'
         'Accept'         = 'application/json'
     }
     try {
-        $d = Invoke-RestMethod -Uri 'https://api.anthropic.com/api/oauth/usage' -Headers $h `
-             -UserAgent 'claude-code/2.1.0' -TimeoutSec 10 -ErrorAction Stop
-        $script:cant429 = 0
+        return Invoke-RestMethod -Uri 'https://api.anthropic.com/api/oauth/usage' -Headers $h `
+               -UserAgent 'claude-code/2.1.0' -TimeoutSec 10 -ErrorAction Stop
     } catch {
         $codigo = 0
         $resp = $_.Exception.Response
@@ -201,6 +277,31 @@ function Consultar {
         if ($codigo) { throw "HTTP $codigo" }
         throw 'Sin conexion'
     }
+}
+
+function Consultar {
+    if ([DateTime]::Now -lt $script:esperaHasta) { throw 'Esperando por limite de consultas (HTTP 429)' }
+    $c = Leer-Credenciales
+    $o = if ($c) { $c.claudeAiOauth } else { $null }
+    $token = if ($o) { [string]$o.accessToken } else { '' }
+    if (-not $token) { throw 'SIN_CREDENCIALES' }
+
+    # Si vence en menos de 5 minutos (o ya venció), lo renovamos antes de consultar
+    if ($o.expiresAt -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt ([long]$o.expiresAt - 300000)) {
+        $nuevo = Renovar-Token
+        if ($nuevo) { $token = $nuevo }
+    }
+
+    try {
+        $d = Pedir-Uso $token
+    } catch {
+        if ($_.Exception.Message -ne 'TOKEN_VENCIDO') { throw }
+        # Anthropic lo rechazó aunque no figuraba vencido: probamos renovarlo una vez
+        $nuevo = Renovar-Token
+        if (-not $nuevo -or $nuevo -eq $token) { throw 'TOKEN_VENCIDO' }
+        $d = Pedir-Uso $nuevo
+    }
+    $script:cant429 = 0
     return @((Ventana $d.five_hour), (Ventana $d.seven_day))
 }
 
@@ -424,6 +525,7 @@ $ArchivoConfig = Join-Path $Dest 'config.json'
 $ConfigInicial = [ordered]@{
     avisos_sesion = @(70, 95)
     avisos_semana = @(50, 80, 95)
+    renovar_token = $true
 }
 
 function Limpiar-Umbrales($lista, $porDefecto) {
@@ -443,6 +545,7 @@ function Leer-Config {
     [pscustomobject]@{
         Sesion = Limpiar-Umbrales $c.avisos_sesion $ConfigInicial.avisos_sesion
         Semana = Limpiar-Umbrales $c.avisos_semana $ConfigInicial.avisos_semana
+        Renovar = if ($c -and $null -ne $c.renovar_token) { [bool]$c.renovar_token } else { $true }
     }
 }
 
@@ -538,7 +641,8 @@ function Actualizar {
         if ($msg -ne $script:ultimoError) { Log "Consulta fallida: $msg"; $script:ultimoError = $msg }
         switch ($msg) {
             'SIN_CREDENCIALES' { $t = 'No encuentro la sesión de Claude Code'; $d = 'Instalá Claude Code e iniciá sesión' }
-            'TOKEN_VENCIDO'    { $t = 'El token de Claude Code venció'; $d = 'Abrí Claude Code un momento para renovarlo' }
+            'TOKEN_VENCIDO'    { $t = 'Token de Claude Code vencido'; $d = 'Abrí claude un momento' }
+            'LOGIN_NECESARIO'  { $t = 'Sesión de Claude Code vencida'; $d = 'Abrí claude y usá /login' }
             default            { $t = 'No se pudo consultar el uso'; $d = $msg }
         }
         $previo = Leer-Ultimo
