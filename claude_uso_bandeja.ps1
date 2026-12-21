@@ -177,17 +177,32 @@ $UrlsToken = @('https://platform.claude.com/v1/oauth/token', 'https://console.an
 $ClientIdClaudeCode = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
 $script:renovacionRechazada = ''              # token de renovación que Anthropic ya rechazó
 $script:proximaRenovacion = [DateTime]::MinValue
+$script:tokenRechazado = ''                   # token que la API ya rechazó (no insistimos)
 
 function Leer-Credenciales {
     try { return Get-Content (Ruta-Credenciales) -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
 }
 
+# Busca Claude Code (terminal o extensión de VS Code) abierto. Ojo: la app de escritorio
+# de Claude también se llama claude.exe, así que se identifica por la carpeta.
+# Devuelve la ruta del proceso encontrado, o $null.
 function Claude-Code-Abierto {
     try {
         $p = Get-CimInstance Win32_Process -Filter "Name='claude.exe' OR Name='node.exe'" -ErrorAction Stop |
-             Where-Object { $_.Name -eq 'claude.exe' -or $_.CommandLine -like '*claude-code*' }
-        return [bool]$p
-    } catch { return $false }
+             Where-Object {
+                 $ruta = [string]$_.ExecutablePath
+                 if ($_.Name -eq 'node.exe') { [string]$_.CommandLine -like '*@anthropic-ai*claude-code*' }
+                 else { $ruta -like '*\.local\*' -or $ruta -like '*claude-code*' -or $ruta -like '*ClaudeCode*' }
+             } | Select-Object -First 1
+        if ($p) { return [string]$p.ExecutablePath }
+    } catch { }
+    return $null
+}
+
+# Anota en el registro un motivo, sin repetirlo mientras no cambie
+$script:ultimoMotivo = ''
+function Log-Una-Vez([string]$m) {
+    if ($m -ne $script:ultimoMotivo) { Log $m; $script:ultimoMotivo = $m }
 }
 
 function Fijar($obj, [string]$nombre, $valor) {
@@ -196,13 +211,18 @@ function Fijar($obj, [string]$nombre, $valor) {
 
 # Devuelve el token nuevo, o $null si esta vez no corresponde o no se pudo.
 function Renovar-Token {
-    if (-not (Leer-Config).Renovar) { return $null }
+    if (-not (Leer-Config).Renovar) { Log-Una-Vez 'No renuevo el token: está apagado en config.json'; return $null }
     $c = Leer-Credenciales
     $o = if ($c) { $c.claudeAiOauth } else { $null }
     if (-not $o -or -not $o.refreshToken) { return $null }
     if ($o.refreshToken -eq $script:renovacionRechazada) { throw 'LOGIN_NECESARIO' }
     if ([DateTime]::Now -lt $script:proximaRenovacion) { return $null }
-    if (Claude-Code-Abierto) { return $null }   # que lo renueve Claude Code, así no se pisan
+    $abierto = Claude-Code-Abierto
+    if ($abierto) {
+        # que lo renueve Claude Code, así no se pisan
+        Log-Una-Vez "No renuevo el token: Claude Code está abierto ($abierto)"
+        return $null
+    }
 
     $cuerpo = @{ grant_type = 'refresh_token'; refresh_token = [string]$o.refreshToken; client_id = $ClientIdClaudeCode } | ConvertTo-Json
     $r = $null; $rechazado = $false
@@ -246,6 +266,7 @@ function Renovar-Token {
         Move-Item $temporal $ruta -Force
         $vence = if ($r.expires_in) { (Get-Date).AddSeconds([double]$r.expires_in).ToString('HH:mm') } else { '?' }
         Log "Token renovado automáticamente (vence a las $vence)"
+        $script:ultimoMotivo = ''
     } catch {
         Log "No se pudo guardar el token renovado: $($_.Exception.Message)"
     }
@@ -287,10 +308,17 @@ function Consultar {
     if (-not $token) { throw 'SIN_CREDENCIALES' }
 
     # Si vence en menos de 5 minutos (o ya venció), lo renovamos antes de consultar
-    if ($o.expiresAt -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt ([long]$o.expiresAt - 300000)) {
+    $ahoraMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $vencido = $false
+    if ($o.expiresAt -and $ahoraMs -gt ([long]$o.expiresAt - 300000)) {
         $nuevo = Renovar-Token
         if ($nuevo) { $token = $nuevo }
+        else { $vencido = $ahoraMs -gt [long]$o.expiresAt }
     }
+
+    # Consultar con un token vencido o ya rechazado no sirve y hace que Anthropic
+    # nos frene (HTTP 429): esperamos a que cambie (renovado por nosotros o por Claude Code)
+    if ($vencido -or $token -eq $script:tokenRechazado) { throw 'TOKEN_VENCIDO' }
 
     try {
         $d = Pedir-Uso $token
@@ -298,7 +326,7 @@ function Consultar {
         if ($_.Exception.Message -ne 'TOKEN_VENCIDO') { throw }
         # Anthropic lo rechazó aunque no figuraba vencido: probamos renovarlo una vez
         $nuevo = Renovar-Token
-        if (-not $nuevo -or $nuevo -eq $token) { throw 'TOKEN_VENCIDO' }
+        if (-not $nuevo -or $nuevo -eq $token) { $script:tokenRechazado = $token; throw 'TOKEN_VENCIDO' }
         $d = Pedir-Uso $nuevo
     }
     $script:cant429 = 0
