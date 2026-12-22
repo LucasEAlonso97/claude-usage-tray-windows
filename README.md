@@ -82,7 +82,7 @@ Para saber por qué se cerró, mirá el registro, que anota arranques, cierres y
 Get-Content "$env:LOCALAPPDATA\ClaudeUsoBandeja\registro.log" -Tail 30
 ```
 
-**Ícono gris con "Token de Claude Code vencido".** El token dura unas horas. El indicador lo renueva solo; si tenés Claude Code abierto, primero le da 3 minutos para que lo renueve él. Si el mensaje dura más que eso, o tenés la renovación automática apagada, abrí `claude` en una terminal, mandale cualquier mensaje y salí con `/exit`.
+**Ícono gris con "Token de Claude Code vencido".** El token dura unas horas. Cuando vence, el indicador le pide a Claude Code que lo renueve y, si no puede, reintenta cada 15 minutos. Si el mensaje no se va, abrí `claude` en una terminal, mandale cualquier mensaje y salí con `/exit`. El registro anota qué respondió Claude Code.
 
 **Ícono gris con "Sesión de Claude Code vencida".** Anthropic rechazó la renovación y hay que volver a iniciar sesión: abrí `claude`, escribí `/login` y elegí *Claude account with subscription*.
 
@@ -95,8 +95,8 @@ Get-Content "$env:LOCALAPPDATA\ClaudeUsoBandeja\registro.log" -Tail 30
 ## Privacidad y seguridad
 
 - Lee el token de `%USERPROFILE%\.claude\.credentials.json` (o de `%CLAUDE_CONFIG_DIR%` si está definida). Nunca lo muestra ni lo copia a otro lado.
-- **Renovación automática:** cuando el token vence, pide uno nuevo a Anthropic (`platform.claude.com`, como hace Claude Code) y escribe en ese archivo solo el token nuevo y su vencimiento; el resto queda igual. Si Claude Code está abierto, espera hasta 3 minutos después del vencimiento para darle prioridad, y antes de guardar relee el archivo para no pisar un cambio de Claude Code. Se puede apagar con `"renovar_token": false` en `config.json`.
-- Solo se conecta a `api.anthropic.com` (uso) y, para renovar el token, a `platform.claude.com` (o `console.anthropic.com` como respaldo).
+- **Renovación automática:** cuando el token vence, ejecuta oculto `claude -p /usage`, un comando local de Claude Code, para que Claude Code renueve su propio token. El indicador no usa el token de renovación ni modifica el archivo de credenciales. Se puede apagar con `"renovar_token": false` en `config.json`.
+- Solo se conecta a `api.anthropic.com`.
 - Guarda el último dato de uso, el estado de los avisos y un registro de eventos en `%LOCALAPPDATA%\ClaudeUsoBandeja`. No guarda el token.
 - No pide permisos de administrador: la tarea programada es de tu usuario y corre sin privilegios elevados. Si no se puede crear, usa la clave `HKCU\...\Run` como antes.
 
