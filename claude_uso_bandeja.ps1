@@ -219,9 +219,14 @@ function Renovar-Token {
     if ([DateTime]::Now -lt $script:proximaRenovacion) { return $null }
     $abierto = Claude-Code-Abierto
     if ($abierto) {
-        # que lo renueve Claude Code, así no se pisan
-        Log-Una-Vez "No renuevo el token: Claude Code está abierto ($abierto)"
-        return $null
+        # Le damos prioridad a Claude Code para no pisarnos. Pero si está abierto sin uso
+        # no renueva nada: pasados 3 minutos del vencimiento, lo renovamos nosotros.
+        $vencidoHace = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [long]$o.expiresAt
+        if ($vencidoHace -lt 180000) {
+            Log-Una-Vez "Espero a que renueve Claude Code, que está abierto ($abierto)"
+            return $null
+        }
+        Log-Una-Vez 'Claude Code está abierto pero no renovó el token: lo renuevo yo'
     }
 
     $cuerpo = @{ grant_type = 'refresh_token'; refresh_token = [string]$o.refreshToken; client_id = $ClientIdClaudeCode } | ConvertTo-Json
@@ -655,12 +660,15 @@ function Revisar-Reinicio {
 }
 
 $script:ultimoError = ''
+$script:huboConsultaOk = $false
 function Actualizar {
   try {
     Revisar-Reinicio
     try {
         $u = Consultar
-        if ($script:ultimoError) { Log 'Consulta OK de nuevo'; $script:ultimoError = '' }
+        if ($script:ultimoError -or -not $script:huboConsultaOk) { Log 'Consulta OK' }
+        $script:ultimoError = ''
+        $script:huboConsultaOk = $true
         Revisar-Umbrales $u[0] $u[1]
         Guardar-Ultimo $u[0] $u[1]
         Mostrar $u[0] $u[1] "Actualizado $(Get-Date -Format HH:mm)"
